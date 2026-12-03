@@ -1,26 +1,43 @@
-@import "tailwindcss";
+@import "../styles/globals.css";
+
+/* Desktop sidebar collapse. The state lives on <html data-sidebar> (set before paint by an
+   inline script in the root layout), so the shell never jumps on load. */
+@custom-variant collapsed (&:where([data-sidebar="collapsed"] .sb-desktop, [data-sidebar="collapsed"] .sb-desktop *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --sidebar-w: 268px;
+  /* Primary actions use the landing page's ink (its "Get started" pills); purple stays
+     the accent for links, active states and tints. One switch for every solid button,
+     badge, toggle and selected chip across Untitled UI. */
+  --color-bg-brand-solid: #111211;
+  --color-bg-brand-solid_hover: #2c2e2c;
+}
+[data-sidebar="collapsed"] {
+  --sidebar-w: 76px;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* Calm, consistent motion for CSS-driven transitions (GSAP handles entrances). */
+.ease-premium {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* Lenis smooth scrolling (landing page). */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
 }
