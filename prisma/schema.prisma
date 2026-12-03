@@ -1,0 +1,492 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Role {
+  STUDENT
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum OtpPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+enum SkillLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+  EXPERT
+}
+
+enum SkillStatus {
+  APPROVED
+  PENDING
+  REJECTED
+}
+
+enum SessionFormat {
+  ONLINE
+  IN_PERSON
+  BOTH
+}
+
+/// Stored slot states. "Held" (has pending requests) and "Past" are derived at read time.
+enum SlotStatus {
+  OPEN
+  BOOKED
+  CANCELLED
+}
+
+enum RequestType {
+  SESSION
+  SWAP
+}
+
+enum RequestStatus {
+  REQUESTED
+  ACCEPTED
+  SCHEDULED
+  COMPLETED
+  DECLINED
+  CANCELLED
+  EXPIRED
+  NO_SHOW
+}
+
+enum ProjectStatus {
+  RECRUITING
+  IN_PROGRESS
+  DONE
+}
+
+enum CollabStatus {
+  REQUESTED
+  ACCEPTED
+  DECLINED
+  CANCELLED
+}
+
+enum ReportTarget {
+  USER
+  SKILL_OFFER
+  PROJECT
+  FEEDBACK
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+// ───────────────────────────── Auth ─────────────────────────────
+
+model User {
+  id                 String     @id @default(cuid())
+  email              String     @unique
+  passwordHash       String
+  name               String
+  username           String     @unique
+  role               Role       @default(STUDENT)
+  status             UserStatus @default(ACTIVE)
+  emailVerifiedAt    DateTime?
+  failedLoginCount   Int        @default(0)
+  lockedUntil        DateTime?
+  onboardedAt        DateTime?
+  emailNotifications Boolean    @default(true)
+
+  // Public profile
+  avatarUrl    String?
+  department   String?
+  year         Int?
+  bio          String?
+  githubUrl    String?
+  linkedinUrl  String?
+  portfolioUrl String?
+
+  // Private contact: never returned outside the contact-consent flow
+  phone    String?
+  whatsapp String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  otpCodes         OtpCode[]
+  refreshTokens    RefreshToken[]
+  offers           UserSkillOffer[]
+  wants            UserSkillWant[]
+  slots            Slot[]
+  requestsSent     SessionRequest[]       @relation("RequestRequester")
+  requestsReceived SessionRequest[]       @relation("RequestOwner")
+  requestEvents    RequestEvent[]
+  contactShares    ContactShare[]
+  messages         Message[]
+  feedbackGiven    Feedback[]             @relation("FeedbackAuthor")
+  feedbackReceived Feedback[]             @relation("FeedbackSubject")
+  projects         Project[]
+  collabRequests   CollaborationRequest[]
+  notifications    Notification[]
+  reportsFiled     Report[]               @relation("ReportReporter")
+  reportsResolved  Report[]               @relation("ReportResolver")
+  blocking         Block[]                @relation("Blocker")
+  blockedBy        Block[]                @relation("Blocked")
+  auditLogs        AuditLog[]
+  suggestedSkills  Skill[]
+}
+
+model OtpCode {
+  id         String     @id @default(cuid())
+  userId     String
+  purpose    OtpPurpose
+  codeHash   String
+  attempts   Int        @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+}
+
+/// One row per refresh token. Tokens in the same login share a familyId so reuse of a
+/// rotated token can revoke the whole family.
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  familyId  String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  rotatedAt DateTime?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+/// Fixed-window counters used for login, OTP and resend limits.
+model RateLimit {
+  key         String   @id
+  count       Int      @default(0)
+  windowStart DateTime @default(now())
+}
+
+// ───────────────────────────── Skills ─────────────────────────────
+
+model SkillCategory {
+  id     String  @id @default(cuid())
+  name   String  @unique
+  slug   String  @unique
+  skills Skill[]
+}
+
+model Skill {
+  id            String      @id @default(cuid())
+  name          String
+  slug          String      @unique
+  categoryId    String
+  status        SkillStatus @default(APPROVED)
+  suggestedById String?
+  createdAt     DateTime    @default(now())
+
+  category      SkillCategory    @relation(fields: [categoryId], references: [id])
+  suggestedBy   User?            @relation(fields: [suggestedById], references: [id], onDelete: SetNull)
+  offers        UserSkillOffer[]
+  wants         UserSkillWant[]
+  projectSkills ProjectSkill[]
+  requests      SessionRequest[] @relation("RequestSkill")
+  swapRequests  SessionRequest[] @relation("RequestSwapSkill")
+
+  @@index([status])
+}
+
+model UserSkillOffer {
+  id          String        @id @default(cuid())
+  userId      String
+  skillId     String
+  level       SkillLevel
+  format      SessionFormat @default(BOTH)
+  description String?
+  proofUrl    String?
+  hidden      Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill Skill  @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  slots Slot[]
+
+  @@unique([userId, skillId])
+  @@index([skillId, level])
+}
+
+model UserSkillWant {
+  id           String     @id @default(cuid())
+  userId       String
+  skillId      String
+  currentLevel SkillLevel @default(BEGINNER)
+  targetLevel  SkillLevel @default(INTERMEDIATE)
+  note         String?
+  createdAt    DateTime   @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, skillId])
+  @@index([skillId])
+}
+
+// ───────────────────────────── Availability ─────────────────────────────
+
+model Slot {
+  id                String        @id @default(cuid())
+  ownerId           String
+  /// null = open for any skill the owner offers
+  offerId           String?
+  startsAt          DateTime
+  endsAt            DateTime
+  format            SessionFormat @default(ONLINE)
+  location          String?
+  status            SlotStatus    @default(OPEN)
+  recurrenceGroupId String?
+  createdAt         DateTime      @default(now())
+
+  owner    User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  offer    UserSkillOffer?  @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  requests SessionRequest[]
+
+  @@index([ownerId, startsAt])
+  @@index([status, startsAt])
+}
+
+// ───────────────────────────── Requests ─────────────────────────────
+
+model SessionRequest {
+  id          String        @id @default(cuid())
+  type        RequestType   @default(SESSION)
+  status      RequestStatus @default(REQUESTED)
+  slotId      String
+  requesterId String
+  ownerId     String
+  skillId     String
+  /// For SWAP: the skill the requester teaches back
+  swapSkillId String?
+  message     String
+  /// Copied from the slot so overlap checks don't need a join
+  startsAt    DateTime
+  endsAt      DateTime
+
+  meetingDetails       String?
+  declineReason        String?
+  cancelReason         String?
+  cancelledById        String?
+  completionMarkedById String?
+  completionMarkedAt   DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  slot          Slot           @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  requester     User           @relation("RequestRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  owner         User           @relation("RequestOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  skill         Skill          @relation("RequestSkill", fields: [skillId], references: [id])
+  swapSkill     Skill?         @relation("RequestSwapSkill", fields: [swapSkillId], references: [id])
+  events        RequestEvent[]
+  contactShares ContactShare[]
+  messages      Message[]
+  feedback      Feedback[]
+  // Partial unique indexes (one booking per slot, one pending request per learner per slot)
+  // are added by hand in the init migration because Prisma can't express them.
+
+  @@index([requesterId, status])
+  @@index([ownerId, status])
+  @@index([slotId, status])
+}
+
+model RequestEvent {
+  id         String         @id @default(cuid())
+  requestId  String
+  actorId    String?
+  fromStatus RequestStatus?
+  toStatus   RequestStatus
+  note       String?
+  createdAt  DateTime       @default(now())
+
+  request SessionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor   User?          @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([requestId, createdAt])
+}
+
+model ContactShare {
+  id        String   @id @default(cuid())
+  requestId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  request SessionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, userId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  requestId String
+  senderId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  request SessionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  sender  User           @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
+model Feedback {
+  id        String   @id @default(cuid())
+  requestId String
+  authorId  String
+  subjectId String
+  rating    Int
+  comment   String?
+  tags      String[]
+  hidden    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  request SessionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  author  User           @relation("FeedbackAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  subject User           @relation("FeedbackSubject", fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, authorId])
+  @@index([subjectId])
+}
+
+// ───────────────────────────── Projects ─────────────────────────────
+
+model Project {
+  id          String        @id @default(cuid())
+  ownerId     String
+  title       String
+  description String
+  teamSize    Int           @default(3)
+  status      ProjectStatus @default(RECRUITING)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  owner    User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  skills   ProjectSkill[]
+  requests CollaborationRequest[]
+
+  @@index([status, createdAt])
+}
+
+model ProjectSkill {
+  projectId String
+  skillId   String
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill   Skill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, skillId])
+}
+
+model CollaborationRequest {
+  id          String       @id @default(cuid())
+  projectId   String
+  requesterId String
+  pitch       String
+  status      CollabStatus @default(REQUESTED)
+  createdAt   DateTime     @default(now())
+  decidedAt   DateTime?
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requester User    @relation(fields: [requesterId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+  @@index([requesterId])
+}
+
+// ───────────────────────────── Platform ─────────────────────────────
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model Report {
+  id           String       @id @default(cuid())
+  reporterId   String
+  targetType   ReportTarget
+  targetId     String
+  reason       String
+  details      String?
+  status       ReportStatus @default(OPEN)
+  resolution   String?
+  resolvedById String?
+  createdAt    DateTime     @default(now())
+  resolvedAt   DateTime?
+
+  reporter   User  @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  resolvedBy User? @relation("ReportResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+}
+
+model Block {
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  targetType String
+  targetId   String?
+  meta       Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
